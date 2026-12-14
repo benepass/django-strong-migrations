@@ -1,6 +1,5 @@
 from threading import Thread
 
-from django.db import connection
 import os
 
 
@@ -69,28 +68,35 @@ def run_test_migrate_command_with_skip_safety_checks(run_test_app_db):
         assert "Applying testapp.0004_rename_test_field_unsafe... OK" in result.stdout
 
 
-def hold_lock_on_legacymodel():
-    original_settings_module = os.environ.get("DJANGO_SETTINGS_MODULE", None)
-    os.environ["DB"] = "postgres"
-    os.environ["DJANGO_SETTINGS_MODULE"] = "tests.test_project.test_project.settings"
+def _connect_postgres():
+    kwargs = {
+        "dbname": "test_project",
+        "user": "postgres",
+        "password": "postgres",
+        "host": os.getenv("DB_HOST", "localhost"),
+        "port": os.getenv("DB_PORT", "5432"),
+    }
     try:
-        # STRONG_MIGRATIONS_LOCK_TIMEOUT is set to 1s in the test app
-        # this sleeps for 2s, locking the table
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                    begin;
-                    lock table legacyapp_legacymodel in ACCESS EXCLUSIVE MODE;
-                    select pg_sleep(2);
-                    commit;
-                    """
-            )
+        import psycopg
+    except ImportError:
+        import psycopg2 as psycopg
+
+    return psycopg.connect(**kwargs)
+
+
+def hold_lock_on_legacymodel():
+    # Pytest 9 collects check_safety before this module, and those tests configure
+    # Django with the empty mock settings. A process-global connection then has no
+    # database, so hold the lock on a direct connection instead.
+    conn = _connect_postgres()
+    try:
+        conn.autocommit = False
+        with conn.cursor() as cursor:
+            cursor.execute("LOCK TABLE legacyapp_legacymodel IN ACCESS EXCLUSIVE MODE")
+            cursor.execute("SELECT pg_sleep(2)")
+        conn.commit()
     finally:
-        os.environ.pop("DB", None)
-        if not original_settings_module:
-            os.environ.pop("DJANGO_SETTINGS_MODULE")
-        else:
-            os.environ["DJANGO_SETTINGS_MODULE"] = original_settings_module
+        conn.close()
 
 
 def test_migrate_with_lock_timeout(run_test_app_db):

@@ -403,7 +403,7 @@ on the model definition.
 
 ### Tests
 
-- In your python 3.8+ virtualenv, run `pip install -r requirements/test.txt`
+- In your python 3.10+ virtualenv, run `pip install -r requirements/test.txt`
 - Install your target Django version `pip install Django==4.2`
 
 - In a separate tab, run `docker-compose up` to start the postgres db required for tests.
