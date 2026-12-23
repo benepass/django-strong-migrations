@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed `migrate` leaving temporary `django_migrations` rows behind when the safety check raises. Migrations up to `check_safe_migrations_from` are marked applied only so they can be excluded from the safety plan. Those rows are now removed even if `check_migration_safety` raises `UnsafeMigrationError` or any other exception, so a failed check cannot make later migrates skip DDL that never ran.
+
 ## [1.1.1]
 
 ### Fixed
