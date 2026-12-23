@@ -106,46 +106,55 @@ class Command(BaseMigrateCommand):
         starting_plan = None
         if starting_targets:
             starting_plan = executor.migration_plan(targets=starting_targets)
-            for migration, backwards in starting_plan:
-                if not backwards:
-                    executor.recorder.record_applied(
-                        app=migration.app_label, name=migration.name
+
+        try:
+            # Mark migrations before check_safe_migrations_from as applied so
+            # the safety plan excludes them. These rows are temporary: the DDL
+            # has not run, and they are removed before the real migrate.
+            if starting_targets:
+                for migration, backwards in starting_plan:
+                    if not backwards:
+                        executor.recorder.record_applied(
+                            app=migration.app_label, name=migration.name
+                        )
+                executor.loader.build_graph()
+
+            # now we can check the actual migrations we need
+            plan = executor.migration_plan(targets)
+            pre_migrate_state = executor._create_project_state(
+                with_applied_migrations=True
+            )
+
+            pg_version = self._pg_major_version(connection=connection)
+            for migration, is_backwards in plan:
+                if not is_backwards:
+                    app_dms_redshift_safety = getattr(
+                        apps.get_app_config(app_label=migration.app_label),
+                        "check_dms_safety",
+                        project_check_dms_redshift_safety,
                     )
-            executor.loader.build_graph()
 
-        # now we can check the actual migrations we need
-        plan = executor.migration_plan(targets)
-        pre_migrate_state = executor._create_project_state(with_applied_migrations=True)
-
-        pg_version = self._pg_major_version(connection=connection)
-        for migration, is_backwards in plan:
-            if not is_backwards:
-                app_dms_redshift_safety = getattr(
-                    apps.get_app_config(app_label=migration.app_label),
-                    "check_dms_safety",
-                    project_check_dms_redshift_safety,
-                )
-
-                check_migration_safety(
-                    apps=apps,
-                    migration=migration,
-                    project_state=pre_migrate_state,
-                    pg_major_version=pg_version,
-                    check_dms_redshift_safety=app_dms_redshift_safety,
-                    django_version=DJANGO_VERSION,
-                )
-                for operation in migration.operations:
-                    operation.state_forwards(migration.app_label, pre_migrate_state)
-
-        # now we need to reset our migration state so that the real migrate command
-        # actually runs everything it needs
-        if starting_targets:
-            for migration, backwards in starting_plan:
-                if not backwards:
-                    executor.recorder.record_unapplied(
-                        app=migration.app_label, name=migration.name
+                    check_migration_safety(
+                        apps=apps,
+                        migration=migration,
+                        project_state=pre_migrate_state,
+                        pg_major_version=pg_version,
+                        check_dms_redshift_safety=app_dms_redshift_safety,
+                        django_version=DJANGO_VERSION,
                     )
-            executor.loader.build_graph()
+                    for operation in migration.operations:
+                        operation.state_forwards(migration.app_label, pre_migrate_state)
+        finally:
+            # Always drop the temporary rows. check_migration_safety, project
+            # state setup, and recording itself can raise; leaving the rows in
+            # django_migrations makes later migrates skip DDL that never ran.
+            if starting_targets:
+                for migration, backwards in starting_plan:
+                    if not backwards:
+                        executor.recorder.record_unapplied(
+                            app=migration.app_label, name=migration.name
+                        )
+                executor.loader.build_graph()
 
         executor.migration_plan(targets)
 
